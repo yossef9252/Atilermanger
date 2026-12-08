@@ -57,9 +57,20 @@ class AtelierDb(context: Context) : SQLiteOpenHelper(context, "atelier.db", null
 class MainActivity : AppCompatActivity() {
     private lateinit var db: AtelierDb
     private lateinit var root: LinearLayout
-    private val beige = 0xFFF7F1ED.toInt()
-    private val mauve = 0xFF936E73.toInt()
-    private val dark = 0xFF403638.toInt()
+    private val beige = 0xFFF7F3F0.toInt()
+    private val mauve = 0xFF8D656B.toInt()
+    private val dark = 0xFF352D2F.toInt()
+    private val muted = 0xFF817579.toInt()
+    private val white = 0xFFFFFFFF.toInt()
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun rounded(color: Int, radius: Int = 16): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radius).toFloat()
+        }
+    private fun addGap(height: Int = 12) {
+        root.addView(View(this), LinearLayout.LayoutParams(1, dp(height)))
+    }
     private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     private var editingId: Long? = null
     private var selectedImagePath: String = ""
@@ -103,42 +114,78 @@ class MainActivity : AppCompatActivity() {
     private fun base(title: String) {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18, 18, 18, 18)
+            setPadding(dp(16), dp(18), dp(16), dp(28))
             setBackgroundColor(beige)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
-        val scroll = ScrollView(this)
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+        }
         scroll.addView(root)
         setContentView(scroll)
-        val heading = TextView(this).apply {
-            text = title; textSize = 25f; setTextColor(dark); typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.RIGHT; setPadding(0, 8, 0, 18)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = rounded(white, 20)
+            elevation = dp(2).toFloat()
         }
-        root.addView(heading)
+        val heading = TextView(this).apply {
+            text = title
+            textSize = 23f
+            setTextColor(dark)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.RIGHT
+        }
+        header.addView(heading)
+        root.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) })
     }
 
     private fun text(value: String, size: Float = 15f, bold: Boolean = false): TextView =
         TextView(this).apply {
-            text = value; textSize = size; setTextColor(dark); gravity = Gravity.RIGHT
+            text = value
+            textSize = size
+            setTextColor(if (bold) dark else muted)
+            gravity = Gravity.RIGHT
             if (bold) typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 5, 0, 5)
+            setPadding(0, dp(5), 0, dp(5))
+            includeFontPadding = true
         }
 
     private fun button(label: String, action: () -> Unit): Button =
         Button(this).apply {
-            text = label; setTextColor(-1); setBackgroundTintList(android.content.res.ColorStateList.valueOf(mauve))
+            text = label
+            textSize = 18f
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(white)
+            background = rounded(mauve, 16)
+            elevation = dp(2).toFloat()
+            minHeight = dp(64)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
             setOnClickListener { action() }
         }
 
     private fun field(label: String, hint: String = ""): EditText {
-        root.addView(text(label, 14f, true))
+        val labelView = text(label, 17f, true)
+        root.addView(labelView, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(10)
+            bottomMargin = dp(3)
+        })
         return EditText(this).apply {
             this.hint = hint.ifBlank { label }
-            textSize = 16f; setSingleLine(false); minHeight = 48
-            gravity = Gravity.RIGHT
-            setPadding(12, 8, 12, 8)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(mauve)
-            root.addView(this)
+            textSize = 18f
+            setTextColor(dark)
+            setHintTextColor(0xFFAAA0A2.toInt())
+            setSingleLine(false)
+            minHeight = dp(62)
+            gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = rounded(white, 14)
+            elevation = dp(1).toFloat()
+            root.addView(this, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(4)
+            })
         }
     }
 
@@ -157,7 +204,9 @@ class MainActivity : AppCompatActivity() {
         val preview = ImageView(this).apply {
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LinearLayout.LayoutParams(-1, 420)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(190)).apply { bottomMargin = dp(10) }
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(white, 16)
             visibility = View.GONE
         }
         target.addView(preview)
@@ -167,8 +216,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun card(order: Order) {
         val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(14, 10, 14, 10)
-            setBackgroundColor(0xFFFFFFFF.toInt())
+            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(white, 18)
+            elevation = dp(2).toFloat()
         }
         val days = daysUntil(order.due)
         val dueLabel = when {
@@ -179,7 +229,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (order.imagePath.isNotBlank()) {
             val photo = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(-1, 300)
+                layoutParams = LinearLayout.LayoutParams(-1, dp(170))
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 val f = java.io.File(order.imagePath)
                 if (f.exists()) setImageURI(Uri.fromFile(f))
@@ -187,45 +237,114 @@ class MainActivity : AppCompatActivity() {
             box.addView(photo)
         }
         box.addView(text("${order.customer} — ${order.item}", 18f, true))
-        box.addView(text("الموديل: ${order.model.ifBlank { "غير محدد" }}"))
+        box.addView(text("الموديل: ${order.model.ifBlank { "غير محدد" }}", 16f))
         box.addView(text("التسليم: ${order.due}   |   $dueLabel", 14f, true))
-        box.addView(text("الحالة: ${order.status}"))
+        box.addView(text("الحالة: ${order.status}", 16f))
         box.addView(text("المتبقي: ${money(order.price - order.deposit)} ج.م"))
         box.addView(button("فتح الكارت وتعديل البيانات") { showOrder(order) })
-        val lp = LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = 12
+        val lp = LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(12)
         root.addView(box, lp)
     }
 
+    private fun summaryTile(parent: LinearLayout, title: String, count: Int, color: Int, action: () -> Unit) {
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(14), dp(10), dp(14))
+            background = rounded(color, 18)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+        tile.addView(TextView(this).apply {
+            text = count.toString()
+            textSize = 27f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(dark)
+            gravity = Gravity.CENTER
+        })
+        tile.addView(TextView(this).apply {
+            text = title
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(dark)
+            gravity = Gravity.CENTER
+        })
+        parent.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            setMargins(dp(4), dp(4), dp(4), dp(4))
+        })
+    }
+
     private fun showDashboard() {
-        base("إدارة الأتيليه")
-        root.addView(text("أهلاً بيكي ❤️", 20f, true))
-        root.addView(text(SimpleDateFormat("EEEE، d MMMM yyyy", Locale("ar")).format(Date()), 14f))
+        base("أهلاً بيكي في الأتيليه 🌷")
+        root.addView(text(SimpleDateFormat("EEEE، d MMMM yyyy", Locale("ar")).format(Date()), 16f))
         val orders = db.all()
         val today = dateFmt.format(Date())
         val active = orders.filter { it.status != "تم التسليم" && it.status != "ملغي" }
         val dueToday = active.filter { it.due == today }
-        val urgent = active.filter { daysUntil(it.due) in 0..5 }
+        val fittingsToday = active.filter { it.fitting == today }
         val late = active.filter { daysUntil(it.due) < 0 }
-        root.addView(text("ملخص الشغل", 18f, true))
-        root.addView(text("طلبات اليوم: ${dueToday.size}     |     خلال 5 أيام: ${urgent.size}     |     متأخرة: ${late.size}", 15f))
-        root.addView(button("+ إضافة طلب / زبونة") { showForm(null) })
-        root.addView(button("كل الطلبات") { showOrders(orders) })
-        root.addView(button("دليل الزبائن وملفاتهم") { showCustomers() })
-        root.addView(button("نسخة احتياطية") { exportFile.launch("atelier-backup.zip") })
-        root.addView(button("استعادة نسخة احتياطية") { importFile.launch(arrayOf("application/zip", "application/octet-stream")) })
-        root.addView(text("تنبيهات المواعيد القادمة", 19f, true))
-        if (urgent.isEmpty() && late.isEmpty()) root.addView(text("مفيش مواعيد مستعجلة حاليًا 🌷"))
-        (late + urgent.filter { it !in late }).sortedBy { it.due }.forEach { card(it) }
-        root.addView(text("مواعيد النهارده", 19f, true))
-        if (dueToday.isEmpty()) root.addView(text("مفيش تسليمات النهارده"))
+        val urgent = active.filter { daysUntil(it.due) in 0..5 }
+
+        root.addView(text("ملخص الشغل", 20f, true))
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(row1)
+        summaryTile(row1, "تسليم النهارده", dueToday.size, 0xFFF5E5E3.toInt()) { showOrders(dueToday) }
+        summaryTile(row1, "بروفات النهارده", fittingsToday.size, 0xFFF7EEDC.toInt()) { showOrders(fittingsToday) }
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(row2)
+        summaryTile(row2, "طلبات متأخرة", late.size, 0xFFF7E2E0.toInt()) { showOrders(late) }
+        summaryTile(row2, "قرب موعدها", urgent.size, 0xFFE8EFE5.toInt()) { showOrders(urgent) }
+
+        addGap(8)
+        root.addView(button("＋ إضافة طلب جديد") { showForm(null) })
+        addGap(4)
+        root.addView(button("كل الطلبات والبحث") { showOrders(db.all()) })
+        addGap(4)
+        root.addView(button("دليل الزبائن ومقاساتهم") { showCustomers() })
+        addGap(4)
+        root.addView(button("النسخ الاحتياطي والإعدادات") { showBackupSettings() })
+
+        root.addView(text("مواعيد محتاجة متابعة", 20f, true))
+        val followUp = (late + urgent.filter { it !in late }).distinctBy { it.id }.sortedBy { it.due }
+        if (followUp.isEmpty()) root.addView(text("مفيش مواعيد مستعجلة حاليًا ❤️", 16f))
+        followUp.forEach { card(it) }
+        root.addView(text("تسليمات النهارده", 20f, true))
+        if (dueToday.isEmpty()) root.addView(text("مفيش تسليمات النهارده", 16f))
         dueToday.forEach { card(it) }
-        root.addView(button("عرض كل الزبائن والطلبات") { showOrders(db.all()) })
+        root.addView(text("بروفات النهارده", 20f, true))
+        if (fittingsToday.isEmpty()) root.addView(text("مفيش بروفات النهارده", 16f))
+        fittingsToday.forEach { card(it) }
+    }
+
+    private fun showBackupSettings() {
+        base("النسخ الاحتياطي")
+        root.addView(text("احتفظي بنسخة من بيانات الأتيليه وصور الموديلات في مكان آمن بشكل دوري.", 17f))
+        addGap(8)
+        root.addView(button("إنشاء نسخة احتياطية") { exportFile.launch("atelier-backup.zip") })
+        addGap(8)
+        root.addView(button("استعادة نسخة محفوظة") {
+            AlertDialog.Builder(this)
+                .setTitle("استعادة نسخة احتياطية")
+                .setMessage("الاستعادة هتستبدل البيانات الحالية بالبيانات الموجودة في النسخة. هل تريدين المتابعة؟")
+                .setNegativeButton("إلغاء", null)
+                .setPositiveButton("متابعة") { _, _ -> importFile.launch(arrayOf("application/zip", "application/octet-stream")) }
+                .show()
+        })
+        addGap(8)
+        root.addView(button("رجوع للرئيسية") { showDashboard() })
     }
 
     private fun showOrders(orders: List<Order>) {
         base("كل الطلبات")
         root.addView(button("+ طلب جديد") { showForm(null) })
-        val search = EditText(this).apply { hint = "ابحثي بالاسم أو رقم التليفون"; textSize = 15f }
+        val search = EditText(this).apply {
+            hint = "ابحثي بالاسم أو رقم التليفون"
+            textSize = 18f
+            minHeight = dp(62)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = rounded(white, 14)
+        }
         root.addView(search)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(list)
@@ -284,7 +403,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(text("الموديل: ${o.model}"))
         if (o.imagePath.isNotBlank() && java.io.File(o.imagePath).exists()) {
             val photo = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(-1, 520)
+                layoutParams = LinearLayout.LayoutParams(-1, dp(240))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setImageURI(Uri.fromFile(java.io.File(o.imagePath)))
             }
@@ -305,15 +424,33 @@ class MainActivity : AppCompatActivity() {
         root.addView(button("رجوع للرئيسية") { showDashboard() })
     }
 
+
+    private fun attachDatePicker(input: EditText, allowEmpty: Boolean = false) {
+        input.isFocusable = false
+        input.isClickable = true
+        input.setOnClickListener {
+            val initial = try { dateFmt.parse(input.text.toString()) } catch (_: Exception) { null }
+            val cal = Calendar.getInstance().apply { if (initial != null) time = initial }
+            val picker = DatePickerDialog(this, { _, year, month, day ->
+                input.setText(String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day))
+            }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
+            if (allowEmpty) picker.setButton(AlertDialog.BUTTON_NEUTRAL, "مسح") { _, _ -> input.setText("") }
+            picker.show()
+        }
+    }
+
     private fun showForm(existing: Order?, presetName: String = "", presetPhone: String = "", presetMeasurements: String = "") {
         editingId = existing?.id
         selectedImagePath = existing?.imagePath ?: ""
         base(if (existing == null) "إضافة طلب جديد" else "تعديل الطلب")
+        root.addView(text("أولاً: بيانات الزبونة", 19f, true))
         val customer = field("اسم الزبونة").apply { setText(existing?.customer ?: presetName) }
         val phone = field("رقم الموبايل").apply { setText(existing?.phone ?: presetPhone); inputType = 3 }
+        root.addView(text("ثانيًا: تفاصيل القطعة", 19f, true))
         val item = field("نوع القطعة", "فستان / بلوزة / بنطلون / عباية...").apply { setText(existing?.item ?: "") }
         val model = field("وصف الموديل").apply { setText(existing?.model ?: "") }
-        val measurements = field("المقاسات", "الصدر، الوسط، الأرداف، الكتف، الكم، الطول...").apply {
+        root.addView(text("ثالثًا: المقاسات والمواعيد", 19f, true))
+        val measurements = field("المقاسات", "مثال: الصدر، الوسط، الأرداف، الكتف، الكم، الطول...").apply {
             minLines = 4
             setText(existing?.measurements ?: presetMeasurements)
         }
@@ -325,10 +462,15 @@ class MainActivity : AppCompatActivity() {
             imagePreview?.setImageDrawable(null)
             imagePreview?.visibility = View.GONE
         })
-        val received = field("تاريخ استلام الطلب (YYYY-MM-DD)").apply { setText(existing?.received ?: dateFmt.format(Date())) }
-        val fitting = field("موعد البروفة (YYYY-MM-DD)").apply { setText(existing?.fitting ?: "") }
-        val due = field("موعد التسليم (YYYY-MM-DD) — مطلوب").apply { setText(existing?.due ?: "") }
-        val price = field("السعر الإجمالي").apply { inputType = 8194; setText(if (existing == null) "" else existing.price.toString()) }
+        root.addView(text("المواعيد — اضغطي على التاريخ لاختياره من التقويم", 16f, true))
+        val received = field("تاريخ استلام الطلب").apply { setText(existing?.received ?: dateFmt.format(Date())) }
+        attachDatePicker(received)
+        val fitting = field("موعد البروفة").apply { setText(existing?.fitting ?: "") }
+        attachDatePicker(fitting, true)
+        val due = field("موعد التسليم — مطلوب").apply { setText(existing?.due ?: "") }
+        attachDatePicker(due)
+        root.addView(text("رابعًا: الحساب", 19f, true))
+        val price = field("السعر الإجمالي بالجنيه").apply { inputType = 8194; setText(if (existing == null) "" else existing.price.toString()) }
         val deposit = field("العربون المدفوع").apply { inputType = 8194; setText(if (existing == null) "" else existing.deposit.toString()) }
         root.addView(text("حالة الطلب", 14f, true))
         val statuses = listOf("طلب جديد", "تم أخذ المقاسات", "جاري التفصيل", "جاهز للبروفة", "تعديلات بعد البروفة", "جاهز للتسليم", "تم التسليم", "ملغي")
@@ -336,7 +478,7 @@ class MainActivity : AppCompatActivity() {
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, statuses)
         val selected = statuses.indexOf(existing?.status ?: "طلب جديد")
         spinner.setSelection(if (selected >= 0) selected else 0)
-        root.addView(spinner)
+        root.addView(spinner, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(8) })
         val notes = field("ملاحظات").apply { minLines = 2; setText(existing?.notes ?: "") }
         root.addView(button("حفظ الطلب") {
             val dueText = due.text.toString().trim()
