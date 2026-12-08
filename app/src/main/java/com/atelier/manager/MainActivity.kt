@@ -212,6 +212,11 @@ class MainActivity : AppCompatActivity() {
             elevation = dp(2).toFloat()
             minHeight = dp(64)
             setPadding(dp(18), dp(12), dp(18), dp(12))
+            // Consistent breathing room between every action button on every screen.
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(7)
+                bottomMargin = dp(7)
+            }
             setOnClickListener { action() }
         }
 
