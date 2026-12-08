@@ -52,21 +52,28 @@ data class Order(
     val measurements: String,
     val received: String,
     val fitting: String,
+    val fittingNotes: String,
     val due: String,
     val price: Double,
     val deposit: Double,
     val status: String,
     val notes: String,
     val imagePath: String,
-    val fittingImagePath: String
+    val fittingImagePath: String,
+    val extraImagePaths: List<String>
 ) {
     val remaining: Double get() = price - deposit
     val isClosed: Boolean get() = status == "تم التسليم" || status == "ملغي"
     val hasNoDeposit: Boolean get() = !isClosed && price > 0.0 && deposit <= 0.0
     val hasRemainingBalance: Boolean get() = !isClosed && remaining > 0.0
+    val allImages: List<String>
+        get() = (listOf(imagePath, fittingImagePath) + extraImagePaths)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
 }
 
-class AtelierDb(context: Context) : SQLiteOpenHelper(context, "atelier.db", null, 3) {
+class AtelierDb(context: Context) : SQLiteOpenHelper(context, "atelier.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE orders(
@@ -78,13 +85,15 @@ class AtelierDb(context: Context) : SQLiteOpenHelper(context, "atelier.db", null
                 measurements TEXT,
                 received TEXT,
                 fitting TEXT,
+                fitting_notes TEXT,
                 due TEXT NOT NULL,
                 price REAL DEFAULT 0,
                 deposit REAL DEFAULT 0,
                 status TEXT DEFAULT 'طلب جديد',
                 notes TEXT,
                 image_path TEXT,
-                fitting_image_path TEXT
+                fitting_image_path TEXT,
+                extra_images TEXT
             )"""
         )
     }
@@ -95,6 +104,10 @@ class AtelierDb(context: Context) : SQLiteOpenHelper(context, "atelier.db", null
         }
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE orders ADD COLUMN fitting_image_path TEXT")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE orders ADD COLUMN fitting_notes TEXT")
+            db.execSQL("ALTER TABLE orders ADD COLUMN extra_images TEXT")
         }
     }
 
@@ -111,24 +124,30 @@ class AtelierDb(context: Context) : SQLiteOpenHelper(context, "atelier.db", null
     fun all(): List<Order> {
         val list = mutableListOf<Order>()
         readableDatabase.rawQuery("SELECT * FROM orders ORDER BY due ASC", null).use { c ->
+            val hasFittingNotes = c.columnIndex("fitting_notes") >= 0
+            val hasExtraImages = c.columnIndex("extra_images") >= 0
             while (c.moveToNext()) {
+                val extraRaw = if (hasExtraImages) (c.getString(c.columnIndexOrThrow("extra_images")) ?: "") else ""
+                val extraList = extraRaw.split("|").map { it.trim() }.filter { it.isNotBlank() }
                 list.add(
                     Order(
-                        id = c.getLong(0),
-                        customer = c.getString(1) ?: "",
-                        phone = c.getString(2) ?: "",
-                        item = c.getString(3) ?: "",
-                        model = c.getString(4) ?: "",
-                        measurements = c.getString(5) ?: "",
-                        received = c.getString(6) ?: "",
-                        fitting = c.getString(7) ?: "",
-                        due = c.getString(8) ?: "",
-                        price = c.getDouble(9),
-                        deposit = c.getDouble(10),
-                        status = c.getString(11) ?: "طلب جديد",
-                        notes = c.getString(12) ?: "",
-                        imagePath = c.getString(13) ?: "",
-                        fittingImagePath = if (c.columnCount > 14) (c.getString(14) ?: "") else ""
+                        id = c.getLong(c.columnIndexOrThrow("id")),
+                        customer = c.getString(c.columnIndexOrThrow("customer")) ?: "",
+                        phone = c.getString(c.columnIndexOrThrow("phone")) ?: "",
+                        item = c.getString(c.columnIndexOrThrow("item")) ?: "",
+                        model = c.getString(c.columnIndexOrThrow("model")) ?: "",
+                        measurements = c.getString(c.columnIndexOrThrow("measurements")) ?: "",
+                        received = c.getString(c.columnIndexOrThrow("received")) ?: "",
+                        fitting = c.getString(c.columnIndexOrThrow("fitting")) ?: "",
+                        fittingNotes = if (hasFittingNotes) (c.getString(c.columnIndexOrThrow("fitting_notes")) ?: "") else "",
+                        due = c.getString(c.columnIndexOrThrow("due")) ?: "",
+                        price = c.getDouble(c.columnIndexOrThrow("price")),
+                        deposit = c.getDouble(c.columnIndexOrThrow("deposit")),
+                        status = c.getString(c.columnIndexOrThrow("status")) ?: "طلب جديد",
+                        notes = c.getString(c.columnIndexOrThrow("notes")) ?: "",
+                        imagePath = c.getString(c.columnIndexOrThrow("image_path")) ?: "",
+                        fittingImagePath = c.getString(c.columnIndexOrThrow("fitting_image_path")) ?: "",
+                        extraImagePaths = extraList
                     )
                 )
             }
@@ -269,6 +288,12 @@ class BackupManager(private val context: Context) {
 
     fun hasRecordedBackup(): Boolean = prefs.getLong("last_backup_millis", 0L) > 0L
 
+    fun storedImagesCount(): Int {
+        val dir = File(context.filesDir, "model_images")
+        if (!dir.exists()) return 0
+        return dir.walkTopDown().filter { it.isFile }.count()
+    }
+
     fun exportZip(uri: Uri, db: AtelierDb) {
         val dbFile = context.getDatabasePath("atelier.db")
         val imagesDir = File(context.filesDir, "model_images")
@@ -356,12 +381,28 @@ class MainActivity : AppCompatActivity() {
     private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
     private var selectedImagePath: String = ""
     private var selectedFittingImagePath: String = ""
+    private var extraImagesList: MutableList<String> = mutableListOf()
     private var imagePreview: ImageView? = null
     private var fittingImagePreview: ImageView? = null
+    private var extraImagesContainer: LinearLayout? = null
     private var hasUnsavedFormChanges: Boolean = false
+    private var lastSearchQuery: String = ""
     private val screenHistory = ArrayDeque<View>()
 
+    private val isWideScreen: Boolean
+        get() = resources.configuration.smallestScreenWidthDp >= 600
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun contentHorizontalPadding(): Int {
+        val screenWidthPx = resources.displayMetrics.widthPixels
+        val maxContentWidthPx = dp(680)
+        return if (isWideScreen && screenWidthPx > maxContentWidthPx) {
+            ((screenWidthPx - maxContentWidthPx) / 2).coerceAtLeast(dp(24))
+        } else {
+            dp(16)
+        }
+    }
 
     private fun rounded(color: Int, radius: Int = 16): GradientDrawable =
         GradientDrawable().apply {
@@ -375,7 +416,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun savePickedImage(uri: Uri, prefix: String): String {
         val folder = File(filesDir, "model_images").apply { if (!exists()) mkdirs() }
-        val destination = File(folder, "${prefix}_${System.currentTimeMillis()}.jpg")
+        val destination = File(folder, "${prefix}_${System.currentTimeMillis()}_${(100..999).random()}.jpg")
         contentResolver.openInputStream(uri)?.use { input ->
             destination.outputStream().use { output -> input.copyTo(output) }
         }
@@ -406,6 +447,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val extraImagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            try {
+                val saved = savePickedImage(uri, "detail")
+                extraImagesList.add(saved)
+                hasUnsavedFormChanges = true
+                renderExtraImagesEditor()
+            } catch (e: Exception) {
+                Toast.makeText(this, "تعذر حفظ الصورة الإضافية: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private val exportFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
             try {
@@ -429,6 +483,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 Toast.makeText(this, "تمت استعادة البيانات وتحديث التذكيرات", Toast.LENGTH_LONG).show()
                 hasUnsavedFormChanges = false
+                lastSearchQuery = ""
                 screenHistory.clear()
                 showDashboard()
             } catch (e: Exception) {
@@ -466,15 +521,17 @@ class MainActivity : AppCompatActivity() {
             content.getChildAt(0)?.let { screenHistory.addLast(it) }
         }
 
+        val hPad = contentHorizontalPadding()
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(18), dp(16), dp(28))
+            setPadding(hPad, dp(18), hPad, dp(28))
             setBackgroundColor(beige)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
+            setBackgroundColor(beige)
         }
         scroll.addView(root)
         setContentView(scroll)
@@ -492,7 +549,7 @@ class MainActivity : AppCompatActivity() {
         }
         val heading = TextView(this).apply {
             text = title
-            textSize = 23f
+            textSize = if (isWideScreen) 25f else 23f
             setTextColor(dark)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
@@ -608,16 +665,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun addImageSlot(target: LinearLayout, path: String, onReady: (ImageView) -> Unit) {
+        val heightDp = if (isWideScreen) 230 else 190
         val preview = ImageView(this).apply {
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LinearLayout.LayoutParams(-1, dp(190)).apply { bottomMargin = dp(10) }
+            layoutParams = LinearLayout.LayoutParams(-1, dp(heightDp)).apply { bottomMargin = dp(10) }
             background = rounded(white, 16)
             visibility = View.GONE
         }
         target.addView(preview)
         onReady(preview)
         showImagePreview(preview, path)
+    }
+
+    private fun renderExtraImagesEditor() {
+        val container = extraImagesContainer ?: return
+        container.removeAllViews()
+        extraImagesList.forEachIndexed { index, path ->
+            val file = File(path)
+            if (!file.exists()) return@forEachIndexed
+            val itemBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = rounded(white, 16)
+                elevation = dp(1).toFloat()
+            }
+            itemBox.addView(text("صورة إضافية #${index + 1}", 15f, true))
+            itemBox.addView(ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, dp(if (isWideScreen) 200 else 165)).apply {
+                    topMargin = dp(6)
+                    bottomMargin = dp(8)
+                }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageURI(Uri.fromFile(file))
+            })
+            itemBox.addView(button("حذف الصورة الإضافية #${index + 1}") {
+                extraImagesList.removeAt(index)
+                hasUnsavedFormChanges = true
+                renderExtraImagesEditor()
+            })
+            container.addView(itemBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
     }
 
     private fun card(order: Order) {
@@ -634,11 +722,12 @@ class MainActivity : AppCompatActivity() {
             days == 0 -> "التسليم النهارده"
             else -> "باقي $days يوم"
         }
-        if (order.imagePath.isNotBlank()) {
-            val f = File(order.imagePath)
+        val coverPath = order.imagePath.ifBlank { order.fittingImagePath }
+        if (coverPath.isNotBlank()) {
+            val f = File(coverPath)
             if (f.exists()) {
                 box.addView(ImageView(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(-1, dp(170))
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(if (isWideScreen) 210 else 170))
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     setImageURI(Uri.fromFile(f))
                 })
@@ -646,6 +735,9 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(text("${order.customer} — ${order.item}", 18f, true))
         box.addView(text("الموديل: ${order.model.ifBlank { "غير محدد" }}", 16f))
+        if (order.fitting.isNotBlank()) {
+            box.addView(text("البروفة: ${order.fitting}", 15f, true))
+        }
         box.addView(text("التسليم: ${order.due}   |   $dueLabel", 14f, true))
         box.addView(text("الحالة: ${order.status}", 16f))
         val financialNote = when {
@@ -654,6 +746,10 @@ class MainActivity : AppCompatActivity() {
             else -> "خالص الحساب"
         }
         box.addView(text(financialNote, 15f, order.hasNoDeposit || order.hasRemainingBalance))
+        val photosCount = order.allImages.size
+        if (photosCount > 0) {
+            box.addView(text("الصور المرفقة: $photosCount", 14f))
+        }
         box.addView(button("فتح الكارت وتعديل البيانات") { showOrder(order) })
         root.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
     }
@@ -773,8 +869,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun showBackupSettings() {
         base("النسخ الاحتياطي")
+        val ordersCount = db.all().size
+        val imagesCount = backup.storedImagesCount()
         root.addView(text("احتفظي بنسخة من بيانات الأتيليه وصور الموديلات والبروفات في مكان آمن بشكل دوري.", 17f))
         root.addView(text(backup.lastBackupLabel(), 16f, true))
+        root.addView(text("البيانات الحالية: $ordersCount طلب  |  $imagesCount ملف صورة محفوظ", 15f))
         addGap(8)
         root.addView(button("إنشاء نسخة احتياطية") { exportFile.launch("atelier-backup.zip") })
         addGap(8)
@@ -800,22 +899,32 @@ class MainActivity : AppCompatActivity() {
         base("كل الطلبات")
         root.addView(button("+ طلب جديد") { showForm(null) })
         val search = EditText(this).apply {
-            hint = "ابحثي بالاسم أو رقم التليفون"
+            hint = "ابحثي بالاسم أو رقم التليفون أو نوع القطعة"
             textSize = 18f
             minHeight = dp(62)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = rounded(white, 14)
+            setText(lastSearchQuery)
         }
         root.addView(search)
+        val countLabel = text("", 15f, true)
+        root.addView(countLabel)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(list)
         fun render(q: String) {
+            lastSearchQuery = q
             list.removeAllViews()
-            orders.filter { it.customer.contains(q, true) || it.phone.contains(q, true) }.forEach { o ->
+            val matched = orders.filter {
+                it.customer.contains(q, true) ||
+                    it.phone.contains(q, true) ||
+                    it.item.contains(q, true)
+            }
+            countLabel.text = "النتائج الظاهرة: ${matched.size} من ${orders.size}"
+            matched.forEach { o ->
                 list.addView(button("${o.customer} — ${o.item} — ${o.due}") { showOrder(o) })
             }
         }
-        render("")
+        render(lastSearchQuery)
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render(s.toString()) }
@@ -898,12 +1007,13 @@ class MainActivity : AppCompatActivity() {
         root.addView(text("الموبايل: ${o.phone}"))
         root.addView(text("القطعة: ${o.item}"))
         root.addView(text("الموديل: ${o.model}"))
+        val photoHeight = if (isWideScreen) 280 else 240
         if (o.imagePath.isNotBlank()) {
             val imgFile = File(o.imagePath)
             if (imgFile.exists()) {
                 root.addView(text("صورة الموديل", 15f, true))
                 root.addView(ImageView(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(-1, dp(240))
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(photoHeight))
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     setImageURI(Uri.fromFile(imgFile))
                 })
@@ -914,15 +1024,29 @@ class MainActivity : AppCompatActivity() {
             if (fitFile.exists()) {
                 root.addView(text("صورة البروفة / التعديلات", 15f, true))
                 root.addView(ImageView(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(-1, dp(240))
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(photoHeight))
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     setImageURI(Uri.fromFile(fitFile))
+                })
+            }
+        }
+        o.extraImagePaths.forEachIndexed { idx, path ->
+            val extraFile = File(path)
+            if (extraFile.exists()) {
+                root.addView(text("صورة إضافية #${idx + 1}", 15f, true))
+                root.addView(ImageView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(photoHeight))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageURI(Uri.fromFile(extraFile))
                 })
             }
         }
         root.addView(text("المقاسات:\n${o.measurements}"))
         root.addView(text("استلام الطلب: ${o.received}"))
         root.addView(text("موعد البروفة: ${o.fitting}"))
+        if (o.fittingNotes.isNotBlank()) {
+            root.addView(text("ملاحظات البروفة:\n${o.fittingNotes}", 16f, true))
+        }
         root.addView(text("موعد التسليم: ${o.due}", 16f, true))
         root.addView(text("السعر: ${money(o.price)} ج.م — العربون: ${money(o.deposit)} ج.م — المتبقي: ${money(o.remaining)} ج.م"))
         root.addView(text("الحالة: ${o.status}"))
@@ -990,6 +1114,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         selectedImagePath = existing?.imagePath ?: ""
         selectedFittingImagePath = existing?.fittingImagePath ?: ""
+        extraImagesList = existing?.extraImagePaths?.toMutableList() ?: mutableListOf()
         hasUnsavedFormChanges = false
         base(if (existing == null) "إضافة طلب جديد" else "تعديل الطلب")
 
@@ -1028,11 +1153,22 @@ class MainActivity : AppCompatActivity() {
             showImagePreview(fittingImagePreview, "")
         })
 
+        root.addView(text("صور إضافية (قماش / تفاصيل / تعديلات)", 14f, true))
+        val extrasHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(extrasHolder)
+        extraImagesContainer = extrasHolder
+        renderExtraImagesEditor()
+        root.addView(button("＋ إضافة صورة إضافية") { extraImagePicker.launch("image/*") })
+
         root.addView(text("المواعيد — اضغطي على التاريخ لاختياره من التقويم", 16f, true))
         val received = field("تاريخ استلام الطلب").apply { setText(existing?.received ?: dateFmt.format(Date())) }
         attachDatePicker(received)
         val fitting = field("موعد البروفة").apply { setText(existing?.fitting ?: "") }
         attachDatePicker(fitting, true)
+        val fittingNotes = field("ملاحظات البروفة أو التعديلات المطلوبة").apply {
+            minLines = 2
+            setText(existing?.fittingNotes ?: "")
+        }
         val due = field("موعد التسليم — مطلوب").apply { setText(existing?.due ?: "") }
         attachDatePicker(due)
 
@@ -1066,8 +1202,8 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(spinner, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(8) })
 
-        val notes = field("ملاحظات").apply { minLines = 2; setText(existing?.notes ?: "") }
-        watchDirty(customer, phone, item, model, measurements, price, deposit, notes)
+        val notes = field("ملاحظات عامة").apply { minLines = 2; setText(existing?.notes ?: "") }
+        watchDirty(customer, phone, item, model, measurements, fittingNotes, price, deposit, notes)
 
         root.addView(button("حفظ الطلب") {
             val dueText = due.text.toString().trim()
@@ -1091,6 +1227,7 @@ class MainActivity : AppCompatActivity() {
                 put("measurements", measurements.text.toString().trim())
                 put("received", received.text.toString().trim())
                 put("fitting", fittingText)
+                put("fitting_notes", fittingNotes.text.toString().trim())
                 put("due", dueText)
                 put("price", total)
                 put("deposit", paid)
@@ -1098,6 +1235,7 @@ class MainActivity : AppCompatActivity() {
                 put("notes", notes.text.toString().trim())
                 put("image_path", selectedImagePath)
                 put("fitting_image_path", selectedFittingImagePath)
+                put("extra_images", extraImagesList.joinToString("|"))
             }
             val orderId = if (existing != null) {
                 db.update(existing.id, v)
