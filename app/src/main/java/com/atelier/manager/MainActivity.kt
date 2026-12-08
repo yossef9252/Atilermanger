@@ -22,6 +22,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -31,6 +32,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
@@ -174,7 +176,6 @@ class ReminderScheduler(private val context: Context) {
         }
         val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
-        // جدولة تذكيرات موعد التسليم
         scheduleForDate(
             alarm = alarm,
             orderId = orderId,
@@ -188,7 +189,6 @@ class ReminderScheduler(private val context: Context) {
             }
         )
 
-        // جدولة تذكيرات موعد البروفة إذا كان محددًا
         if (fitting.isNotBlank()) {
             scheduleForDate(
                 alarm = alarm,
@@ -325,6 +325,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var reminders: ReminderScheduler
     private lateinit var backup: BackupManager
     private lateinit var root: LinearLayout
+    private lateinit var backPressedCallback: OnBackPressedCallback
 
     private val beige = 0xFFF7F3F0.toInt()
     private val mauve = 0xFF8D656B.toInt()
@@ -335,6 +336,7 @@ class MainActivity : AppCompatActivity() {
     private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
     private var selectedImagePath: String = ""
     private var imagePreview: ImageView? = null
+    private var hasUnsavedFormChanges: Boolean = false
     private val screenHistory = ArrayDeque<View>()
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -358,6 +360,7 @@ class MainActivity : AppCompatActivity() {
                     destination.outputStream().use { output -> input.copyTo(output) }
                 }
                 selectedImagePath = destination.absolutePath
+                hasUnsavedFormChanges = true
                 showImagePreview(selectedImagePath)
             } catch (e: Exception) {
                 Toast.makeText(this, "تعذر حفظ الصورة: ${e.message}", Toast.LENGTH_LONG).show()
@@ -380,8 +383,11 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) {
             try {
                 backup.importZip(uri, db)
-                db.all().forEach { reminders.schedule(it.id, it.customer, it.item, it.due, it.status) }
+                db.all().forEach {
+                    reminders.schedule(it.id, it.customer, it.item, it.due, it.fitting, it.status)
+                }
                 Toast.makeText(this, "تمت استعادة البيانات بنجاح", Toast.LENGTH_LONG).show()
+                hasUnsavedFormChanges = false
                 screenHistory.clear()
                 showDashboard()
             } catch (e: Exception) {
@@ -397,6 +403,14 @@ class MainActivity : AppCompatActivity() {
         backup = BackupManager(this)
         window.statusBarColor = beige
         window.navigationBarColor = beige
+
+        backPressedCallback = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                handleBackNavigation()
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, backPressedCallback)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -453,7 +467,7 @@ class MainActivity : AppCompatActivity() {
                 background = rounded(mauve, 14)
                 minHeight = dp(48)
                 setPadding(dp(12), dp(4), dp(12), dp(4))
-                setOnClickListener { goBackScreen() }
+                setOnClickListener { handleBackNavigation() }
             }
             headerRow.addView(backButton, LinearLayout.LayoutParams(-2, dp(48)).apply {
                 marginStart = dp(8)
@@ -463,20 +477,29 @@ class MainActivity : AppCompatActivity() {
         root.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) })
     }
 
-    private fun goBackScreen() {
+    private fun handleBackNavigation() {
+        if (hasUnsavedFormChanges) {
+            AlertDialog.Builder(this)
+                .setTitle("تعديلات غير محفوظة")
+                .setMessage("لديكِ تغييرات لم تُحفظ بعد. هل تريدين الرجوع وتجاهل التعديلات؟")
+                .setNegativeButton("البقاء في الصفحة", null)
+                .setPositiveButton("تجاهل والرجوع") { _, _ ->
+                    hasUnsavedFormChanges = false
+                    performBackStep()
+                }
+                .show()
+            return
+        }
+        performBackStep()
+    }
+
+    private fun performBackStep() {
         if (screenHistory.isNotEmpty()) {
             setContentView(screenHistory.removeLast())
         } else {
-            showDashboard()
-        }
-    }
-
-    @Deprecated("Deprecated in Android API; kept for compatibility with Android 12")
-    override fun onBackPressed() {
-        if (screenHistory.isNotEmpty()) {
-            goBackScreen()
-        } else {
-            super.onBackPressed()
+            backPressedCallback.isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            backPressedCallback.isEnabled = true
         }
     }
 
@@ -618,6 +641,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showDashboard() {
+        hasUnsavedFormChanges = false
         base("أهلاً بيكي في الأتيليه 🌷")
         root.addView(text(SimpleDateFormat("EEEE، d MMMM yyyy", Locale("ar")).format(Date()), 16f))
         val orders = db.all()
@@ -738,6 +762,45 @@ class MainActivity : AppCompatActivity() {
         history.forEach { card(it) }
     }
 
+    private fun normalizePhoneForWhatsApp(rawPhone: String): String {
+        val digits = rawPhone.filter { it.isDigit() }
+        return when {
+            digits.isEmpty() -> ""
+            digits.startsWith("00") -> digits.removePrefix("00")
+            digits.startsWith("01") && digits.length == 11 -> "2$digits"
+            else -> digits
+        }
+    }
+
+    private fun openWhatsAppForOrder(order: Order) {
+        val phone = normalizePhoneForWhatsApp(order.phone)
+        if (phone.isBlank()) {
+            Toast.makeText(this, "لا يوجد رقم هاتف مسجل للزبونة", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val fittingPart = if (order.fitting.isNotBlank()) " — البروفة: ${order.fitting}" else ""
+        val message = "أهلاً ${order.customer}، بخصوص طلب (${order.item})$fittingPart — موعد التسليم: ${order.due}"
+        val uri = Uri.parse("https://wa.me/$phone?text=${Uri.encode(message)}")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        } catch (_: Exception) {
+            Toast.makeText(this, "تعذر فتح واتساب على الجهاز", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun callCustomer(rawPhone: String) {
+        val digits = rawPhone.filter { it.isDigit() || it == '+' }
+        if (digits.isBlank()) {
+            Toast.makeText(this, "لا يوجد رقم هاتف مسجل للزبونة", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits")))
+        } catch (_: Exception) {
+            Toast.makeText(this, "تعذر فتح شاشة الاتصال", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun showOrder(o: Order) {
         base("كارت الطلب #${o.id}")
         root.addView(text("الزبونة: ${o.customer}", 20f, true))
@@ -761,6 +824,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(text("السعر: ${money(o.price)} ج.م — العربون: ${money(o.deposit)} ج.م"))
         root.addView(text("الحالة: ${o.status}"))
         root.addView(text("ملاحظات: ${o.notes}"))
+        root.addView(button("تواصل واتساب مع الزبونة") { openWhatsAppForOrder(o) })
+        root.addView(button("اتصال هاتفي بالزبونة") { callCustomer(o.phone) })
         root.addView(button("تعديل الكارت") { showForm(o) })
         root.addView(button("حذف الطلب") {
             AlertDialog.Builder(this)
@@ -769,6 +834,7 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("حذف") { _, _ ->
                     reminders.cancel(o.id)
                     db.delete(o.id)
+                    hasUnsavedFormChanges = false
                     screenHistory.clear()
                     showDashboard()
                 }
@@ -786,14 +852,31 @@ class MainActivity : AppCompatActivity() {
                 this,
                 { _, year, month, day ->
                     input.setText(String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day))
+                    hasUnsavedFormChanges = true
                 },
                 cal.get(Calendar.YEAR),
                 cal.get(Calendar.MONTH),
                 cal.get(Calendar.DAY_OF_MONTH)
             )
-            if (allowEmpty) picker.setButton(AlertDialog.BUTTON_NEUTRAL, "مسح") { _, _ -> input.setText("") }
+            if (allowEmpty) {
+                picker.setButton(AlertDialog.BUTTON_NEUTRAL, "مسح") { _, _ ->
+                    input.setText("")
+                    hasUnsavedFormChanges = true
+                }
+            }
             picker.show()
         }
+    }
+
+    private fun watchDirty(vararg inputs: EditText) {
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                hasUnsavedFormChanges = true
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        }
+        inputs.forEach { it.addTextChangedListener(watcher) }
     }
 
     private fun showForm(
@@ -803,6 +886,7 @@ class MainActivity : AppCompatActivity() {
         presetMeasurements: String = ""
     ) {
         selectedImagePath = existing?.imagePath ?: ""
+        hasUnsavedFormChanges = false
         base(if (existing == null) "إضافة طلب جديد" else "تعديل الطلب")
 
         root.addView(text("أولاً: بيانات الزبونة", 19f, true))
@@ -825,6 +909,7 @@ class MainActivity : AppCompatActivity() {
         addModelImage(root, selectedImagePath)
         root.addView(button("اختيار صورة الموديل من الموبايل") { modelImagePicker.launch("image/*") })
         root.addView(button("إزالة الصورة") {
+            if (selectedImagePath.isNotBlank()) hasUnsavedFormChanges = true
             selectedImagePath = ""
             imagePreview?.setImageDrawable(null)
             imagePreview?.visibility = View.GONE
@@ -858,9 +943,19 @@ class MainActivity : AppCompatActivity() {
             val selected = statuses.indexOf(existing?.status ?: "طلب جديد")
             setSelection(if (selected >= 0) selected else 0)
         }
+        var spinnerInitialized = false
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (spinnerInitialized) hasUnsavedFormChanges = true
+                spinnerInitialized = true
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
         root.addView(spinner, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(8) })
 
         val notes = field("ملاحظات").apply { minLines = 2; setText(existing?.notes ?: "") }
+        watchDirty(customer, phone, item, model, measurements, price, deposit, notes)
+
         root.addView(button("حفظ الطلب") {
             val dueText = due.text.toString().trim()
             if (customer.text.isBlank() || dueText.isBlank() || !validDate(dueText)) {
@@ -874,6 +969,7 @@ class MainActivity : AppCompatActivity() {
                 return@button
             }
             val chosenStatus = spinner.selectedItem.toString()
+            val fittingText = fitting.text.toString().trim()
             val v = ContentValues().apply {
                 put("customer", customer.text.toString().trim())
                 put("phone", phone.text.toString().trim())
@@ -881,7 +977,7 @@ class MainActivity : AppCompatActivity() {
                 put("model", model.text.toString().trim())
                 put("measurements", measurements.text.toString().trim())
                 put("received", received.text.toString().trim())
-                put("fitting", fitting.text.toString().trim())
+                put("fitting", fittingText)
                 put("due", dueText)
                 put("price", total)
                 put("deposit", paid)
@@ -896,12 +992,20 @@ class MainActivity : AppCompatActivity() {
             } else {
                 db.add(v)
             }
-            reminders.schedule(orderId, customer.text.toString().trim(), item.text.toString().trim(), dueText, chosenStatus)
+            reminders.schedule(
+                orderId = orderId,
+                customer = customer.text.toString().trim(),
+                item = item.text.toString().trim(),
+                due = dueText,
+                fitting = fittingText,
+                status = chosenStatus
+            )
+            hasUnsavedFormChanges = false
             Toast.makeText(this, "تم حفظ الطلب", Toast.LENGTH_SHORT).show()
             screenHistory.clear()
             showDashboard()
         })
-        root.addView(button("إلغاء") { goBackScreen() })
+        root.addView(button("إلغاء") { handleBackNavigation() })
     }
 
     private fun daysUntil(date: String): Int = try {
