@@ -129,12 +129,25 @@ class AtelierDb(context: Context) : SQLiteOpenHelper(context, "atelier.db", null
 
 class ReminderScheduler(private val context: Context) {
     private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
-    private val reminderDays = listOf(5, 3, 1, 0)
+    private val dueReminderDays = listOf(5, 3, 1, 0)
+    private val fittingReminderDays = listOf(1, 0)
 
     fun cancel(orderId: Long) {
         val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        for (days in reminderDays) {
-            val requestCode = (orderId * 10 + days).toInt()
+        for (days in dueReminderDays) {
+            val requestCode = (orderId * 100 + days).toInt()
+            val intent = Intent(context, ReminderReceiver::class.java)
+            val pi = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarm.cancel(pi)
+            pi.cancel()
+        }
+        for (days in fittingReminderDays) {
+            val requestCode = (orderId * 100 + 20 + days).toInt()
             val intent = Intent(context, ReminderReceiver::class.java)
             val pi = PendingIntent.getBroadcast(
                 context,
@@ -147,16 +160,64 @@ class ReminderScheduler(private val context: Context) {
         }
     }
 
-    fun schedule(orderId: Long, customer: String, item: String, due: String, status: String) {
+    fun schedule(
+        orderId: Long,
+        customer: String,
+        item: String,
+        due: String,
+        fitting: String,
+        status: String
+    ) {
         if (status == "تم التسليم" || status == "ملغي") {
             cancel(orderId)
             return
         }
+        val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+        // جدولة تذكيرات موعد التسليم
+        scheduleForDate(
+            alarm = alarm,
+            orderId = orderId,
+            dateStr = due,
+            daysList = dueReminderDays,
+            codeOffset = 0,
+            buildTitle = { d -> if (d == 0) "موعد التسليم النهارده" else "تذكير تسليم: باقي $d أيام" },
+            buildMessage = { d ->
+                val suffix = if (d == 0) "اليوم" else "في $due"
+                "$customer — $item — التسليم $suffix"
+            }
+        )
+
+        // جدولة تذكيرات موعد البروفة إذا كان محددًا
+        if (fitting.isNotBlank()) {
+            scheduleForDate(
+                alarm = alarm,
+                orderId = orderId,
+                dateStr = fitting,
+                daysList = fittingReminderDays,
+                codeOffset = 20,
+                buildTitle = { d -> if (d == 0) "موعد البروفة النهارده" else "تذكير بروفة: غدًا" },
+                buildMessage = { d ->
+                    val suffix = if (d == 0) "اليوم" else "بتاريخ $fitting"
+                    "$customer — $item — البروفة $suffix"
+                }
+            )
+        }
+    }
+
+    private fun scheduleForDate(
+        alarm: AlarmManager,
+        orderId: Long,
+        dateStr: String,
+        daysList: List<Int>,
+        codeOffset: Int,
+        buildTitle: (Int) -> String,
+        buildMessage: (Int) -> String
+    ) {
         try {
-            val parsed = dateFmt.parse(due) ?: return
+            val parsed = dateFmt.parse(dateStr) ?: return
             val cal = Calendar.getInstance()
-            val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            for (days in reminderDays) {
+            for (days in daysList) {
                 cal.time = parsed
                 cal.set(Calendar.HOUR_OF_DAY, 9)
                 cal.set(Calendar.MINUTE, 0)
@@ -165,10 +226,10 @@ class ReminderScheduler(private val context: Context) {
                 cal.add(Calendar.DAY_OF_MONTH, -days)
                 if (cal.timeInMillis <= System.currentTimeMillis()) continue
 
-                val requestCode = (orderId * 10 + days).toInt()
+                val requestCode = (orderId * 100 + codeOffset + days).toInt()
                 val intent = Intent(context, ReminderReceiver::class.java).apply {
-                    putExtra("title", if (days == 0) "موعد التسليم النهارده" else "تذكير: باقي $days أيام")
-                    putExtra("message", "$customer — $item — موعد التسليم: $due")
+                    putExtra("title", buildTitle(days))
+                    putExtra("message", buildMessage(days))
                     putExtra("notificationId", requestCode)
                 }
                 val pi = PendingIntent.getBroadcast(
