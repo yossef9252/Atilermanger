@@ -23,6 +23,7 @@ class ReminderReceiver : BroadcastReceiver() {
                             customer = order.customer,
                             item = order.item,
                             due = order.due,
+                            fitting = order.fitting,
                             status = order.status
                         )
                     }
