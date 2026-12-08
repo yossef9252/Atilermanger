@@ -1,88 +1,298 @@
 package com.atelier.manager
 
 import android.Manifest
-import android.app.*
-import android.content.*
+import android.app.AlarmManager
+import android.app.AlertDialog
+import android.app.DatePickerDialog
+import android.app.PendingIntent
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.*
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import java.io.File
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 data class Order(
-    val id: Long, val customer: String, val phone: String, val item: String,
-    val model: String, val measurements: String, val received: String,
-    val fitting: String, val due: String, val price: Double, val deposit: Double,
-    val status: String, val notes: String, val imagePath: String
-)
+    val id: Long,
+    val customer: String,
+    val phone: String,
+    val item: String,
+    val model: String,
+    val measurements: String,
+    val received: String,
+    val fitting: String,
+    val due: String,
+    val price: Double,
+    val deposit: Double,
+    val status: String,
+    val notes: String,
+    val imagePath: String
+) {
+    val remaining: Double get() = price - deposit
+    val isClosed: Boolean get() = status == "تم التسليم" || status == "ملغي"
+}
 
 class AtelierDb(context: Context) : SQLiteOpenHelper(context, "atelier.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("""CREATE TABLE orders(
-            id INTEGER PRIMARY KEY AUTOINCREMENT, customer TEXT NOT NULL, phone TEXT,
-            item TEXT, model TEXT, measurements TEXT, received TEXT, fitting TEXT,
-            due TEXT NOT NULL, price REAL DEFAULT 0, deposit REAL DEFAULT 0,
-            status TEXT DEFAULT 'طلب جديد', notes TEXT, image_path TEXT)""")
+        db.execSQL(
+            """CREATE TABLE orders(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                customer TEXT NOT NULL,
+                phone TEXT,
+                item TEXT,
+                model TEXT,
+                measurements TEXT,
+                received TEXT,
+                fitting TEXT,
+                due TEXT NOT NULL,
+                price REAL DEFAULT 0,
+                deposit REAL DEFAULT 0,
+                status TEXT DEFAULT 'طلب جديد',
+                notes TEXT,
+                image_path TEXT
+            )"""
+        )
     }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) db.execSQL("ALTER TABLE orders ADD COLUMN image_path TEXT")
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE orders ADD COLUMN image_path TEXT")
+        }
     }
+
     fun add(values: ContentValues): Long = writableDatabase.insert("orders", null, values)
-    fun update(id: Long, values: ContentValues) { writableDatabase.update("orders", values, "id=?", arrayOf(id.toString())) }
-    fun delete(id: Long) { writableDatabase.delete("orders", "id=?", arrayOf(id.toString())) }
+
+    fun update(id: Long, values: ContentValues) {
+        writableDatabase.update("orders", values, "id=?", arrayOf(id.toString()))
+    }
+
+    fun delete(id: Long) {
+        writableDatabase.delete("orders", "id=?", arrayOf(id.toString()))
+    }
+
     fun all(): List<Order> {
         val list = mutableListOf<Order>()
         readableDatabase.rawQuery("SELECT * FROM orders ORDER BY due ASC", null).use { c ->
-            while (c.moveToNext()) list.add(Order(
-                c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "",
-                c.getString(4) ?: "", c.getString(5) ?: "", c.getString(6) ?: "",
-                c.getString(7) ?: "", c.getString(8) ?: "", c.getDouble(9), c.getDouble(10),
-                c.getString(11) ?: "طلب جديد", c.getString(12) ?: "", c.getString(13) ?: ""
-            ))
+            while (c.moveToNext()) {
+                list.add(
+                    Order(
+                        id = c.getLong(0),
+                        customer = c.getString(1) ?: "",
+                        phone = c.getString(2) ?: "",
+                        item = c.getString(3) ?: "",
+                        model = c.getString(4) ?: "",
+                        measurements = c.getString(5) ?: "",
+                        received = c.getString(6) ?: "",
+                        fitting = c.getString(7) ?: "",
+                        due = c.getString(8) ?: "",
+                        price = c.getDouble(9),
+                        deposit = c.getDouble(10),
+                        status = c.getString(11) ?: "طلب جديد",
+                        notes = c.getString(12) ?: "",
+                        imagePath = c.getString(13) ?: ""
+                    )
+                )
+            }
         }
         return list
     }
 }
 
+class ReminderScheduler(private val context: Context) {
+    private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+    private val reminderDays = listOf(5, 3, 1, 0)
+
+    fun cancel(orderId: Long) {
+        val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        for (days in reminderDays) {
+            val requestCode = (orderId * 10 + days).toInt()
+            val intent = Intent(context, ReminderReceiver::class.java)
+            val pi = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarm.cancel(pi)
+            pi.cancel()
+        }
+    }
+
+    fun schedule(orderId: Long, customer: String, item: String, due: String, status: String) {
+        if (status == "تم التسليم" || status == "ملغي") {
+            cancel(orderId)
+            return
+        }
+        try {
+            val parsed = dateFmt.parse(due) ?: return
+            val cal = Calendar.getInstance()
+            val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            for (days in reminderDays) {
+                cal.time = parsed
+                cal.set(Calendar.HOUR_OF_DAY, 9)
+                cal.set(Calendar.MINUTE, 0)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                cal.add(Calendar.DAY_OF_MONTH, -days)
+                if (cal.timeInMillis <= System.currentTimeMillis()) continue
+
+                val requestCode = (orderId * 10 + days).toInt()
+                val intent = Intent(context, ReminderReceiver::class.java).apply {
+                    putExtra("title", if (days == 0) "موعد التسليم النهارده" else "تذكير: باقي $days أيام")
+                    putExtra("message", "$customer — $item — موعد التسليم: $due")
+                    putExtra("notificationId", requestCode)
+                }
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    requestCode,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                } else {
+                    alarm.set(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+}
+
+class BackupManager(private val context: Context) {
+    fun exportZip(uri: Uri, db: AtelierDb) {
+        val dbFile = context.getDatabasePath("atelier.db")
+        val imagesDir = File(context.filesDir, "model_images")
+        db.close()
+        try {
+            context.contentResolver.openOutputStream(uri)?.use { raw ->
+                ZipOutputStream(raw).use { zip ->
+                    if (dbFile.exists()) {
+                        zip.putNextEntry(java.util.zip.ZipEntry("atelier.db"))
+                        dbFile.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                    if (imagesDir.exists()) {
+                        imagesDir.walkTopDown().filter { it.isFile }.forEach { file ->
+                            val relative = file.relativeTo(imagesDir).invariantSeparatorsPath
+                            zip.putNextEntry(java.util.zip.ZipEntry("model_images/$relative"))
+                            file.inputStream().use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                    }
+                }
+            }
+        } finally {
+            db.writableDatabase
+        }
+    }
+
+    fun importZip(uri: Uri, db: AtelierDb) {
+        val dbFile = context.getDatabasePath("atelier.db")
+        val imagesDir = File(context.filesDir, "model_images")
+        val restoreDir = File(context.cacheDir, "atelier_restore").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        db.close()
+        try {
+            context.contentResolver.openInputStream(uri)?.use { raw ->
+                ZipInputStream(raw).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        val name = entry.name.replace("\\", "/")
+                        val allowed = name == "atelier.db" || name.startsWith("model_images/")
+                        if (allowed && !name.contains("../") && !name.startsWith("/")) {
+                            val out = File(restoreDir, name)
+                            out.parentFile?.mkdirs()
+                            if (!entry.isDirectory) {
+                                out.outputStream().use { zip.copyTo(it) }
+                            }
+                        }
+                        zip.closeEntry()
+                        entry = zip.nextEntry
+                    }
+                }
+            }
+            val restoredDb = File(restoreDir, "atelier.db")
+            require(restoredDb.exists()) { "ملف النسخة الاحتياطية غير صالح" }
+            restoredDb.copyTo(dbFile, overwrite = true)
+
+            imagesDir.deleteRecursively()
+            val restoredImages = File(restoreDir, "model_images")
+            if (restoredImages.exists()) {
+                restoredImages.copyRecursively(imagesDir, overwrite = true)
+            }
+        } finally {
+            restoreDir.deleteRecursively()
+            db.writableDatabase
+        }
+    }
+}
+
 class MainActivity : AppCompatActivity() {
     private lateinit var db: AtelierDb
+    private lateinit var reminders: ReminderScheduler
+    private lateinit var backup: BackupManager
     private lateinit var root: LinearLayout
+
     private val beige = 0xFFF7F3F0.toInt()
     private val mauve = 0xFF8D656B.toInt()
     private val dark = 0xFF352D2F.toInt()
     private val muted = 0xFF817579.toInt()
     private val white = 0xFFFFFFFF.toInt()
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-    private fun rounded(color: Int, radius: Int = 16): android.graphics.drawable.GradientDrawable =
-        android.graphics.drawable.GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius).toFloat()
-        }
-    private fun addGap(height: Int = 12) {
-        root.addView(View(this), LinearLayout.LayoutParams(1, dp(height)))
-    }
-    private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-    private var editingId: Long? = null
+
+    private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
     private var selectedImagePath: String = ""
     private var imagePreview: ImageView? = null
     private val screenHistory = ArrayDeque<View>()
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun rounded(color: Int, radius: Int = 16): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radius).toFloat()
+        }
+
+    private fun addGap(height: Int = 12) {
+        root.addView(View(this), LinearLayout.LayoutParams(1, dp(height)))
+    }
+
     private val modelImagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             try {
-                val folder = java.io.File(filesDir, "model_images")
-                if (!folder.exists()) folder.mkdirs()
-                val destination = java.io.File(folder, "model_${System.currentTimeMillis()}.jpg")
+                val folder = File(filesDir, "model_images").apply { if (!exists()) mkdirs() }
+                val destination = File(folder, "model_${System.currentTimeMillis()}.jpg")
                 contentResolver.openInputStream(uri)?.use { input ->
                     destination.outputStream().use { output -> input.copyTo(output) }
                 }
@@ -95,30 +305,49 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val exportFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri != null) copyDb(uri, true)
+        if (uri != null) {
+            try {
+                backup.exportZip(uri, db)
+                Toast.makeText(this, "تم إنشاء نسخة احتياطية تشمل البيانات والصور", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "تعذر إنشاء النسخة الاحتياطية: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
+
     private val importFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) copyDb(uri, false)
+        if (uri != null) {
+            try {
+                backup.importZip(uri, db)
+                db.all().forEach { reminders.schedule(it.id, it.customer, it.item, it.due, it.status) }
+                Toast.makeText(this, "تمت استعادة البيانات بنجاح", Toast.LENGTH_LONG).show()
+                screenHistory.clear()
+                showDashboard()
+            } catch (e: Exception) {
+                Toast.makeText(this, "تعذر استعادة النسخة: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         db = AtelierDb(this)
+        reminders = ReminderScheduler(this)
+        backup = BackupManager(this)
         window.statusBarColor = beige
         window.navigationBarColor = beige
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 55)
         }
         showDashboard()
     }
 
     private fun base(title: String) {
-        // Keep the previous complete screen so the in-app Back button and Android Back
-        // restore the exact previous interface (including its current scroll position).
         val content = findViewById<ViewGroup>(android.R.id.content)
         if (content.childCount > 0) {
-            val previous = content.getChildAt(0)
-            if (previous != null) screenHistory.addLast(previous)
+            content.getChildAt(0)?.let { screenHistory.addLast(it) }
         }
 
         root = LinearLayout(this).apply {
@@ -133,6 +362,7 @@ class MainActivity : AppCompatActivity() {
         }
         scroll.addView(root)
         setContentView(scroll)
+
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(18), dp(18), dp(18))
@@ -174,8 +404,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun goBackScreen() {
         if (screenHistory.isNotEmpty()) {
-            val previous = screenHistory.removeLast()
-            setContentView(previous)
+            setContentView(screenHistory.removeLast())
         } else {
             showDashboard()
         }
@@ -212,7 +441,6 @@ class MainActivity : AppCompatActivity() {
             elevation = dp(2).toFloat()
             minHeight = dp(64)
             setPadding(dp(18), dp(12), dp(18), dp(12))
-            // Consistent breathing room between every action button on every screen.
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
                 topMargin = dp(7)
                 bottomMargin = dp(7)
@@ -221,8 +449,7 @@ class MainActivity : AppCompatActivity() {
         }
 
     private fun field(label: String, hint: String = ""): EditText {
-        val labelView = text(label, 17f, true)
-        root.addView(labelView, LinearLayout.LayoutParams(-1, -2).apply {
+        root.addView(text(label, 17f, true), LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(10)
             bottomMargin = dp(3)
         })
@@ -245,13 +472,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun showImagePreview(path: String) {
         val target = imagePreview ?: return
-        if (path.isNotBlank()) {
-            val file = java.io.File(path)
-            if (file.exists()) {
-                target.setImageURI(Uri.fromFile(file))
-                target.visibility = View.VISIBLE
-            } else target.visibility = View.GONE
-        } else target.visibility = View.GONE
+        val file = if (path.isNotBlank()) File(path) else null
+        target.visibility = if (file != null && file.exists()) {
+            target.setImageURI(Uri.fromFile(file))
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
     }
 
     private fun addModelImage(target: LinearLayout, path: String) {
@@ -259,7 +486,6 @@ class MainActivity : AppCompatActivity() {
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.CENTER_CROP
             layoutParams = LinearLayout.LayoutParams(-1, dp(190)).apply { bottomMargin = dp(10) }
-            scaleType = ImageView.ScaleType.CENTER_CROP
             background = rounded(white, 16)
             visibility = View.GONE
         }
@@ -270,7 +496,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun card(order: Order) {
         val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14))
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             background = rounded(white, 18)
             elevation = dp(2).toFloat()
         }
@@ -282,22 +509,22 @@ class MainActivity : AppCompatActivity() {
             else -> "باقي $days يوم"
         }
         if (order.imagePath.isNotBlank()) {
-            val photo = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(-1, dp(170))
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                val f = java.io.File(order.imagePath)
-                if (f.exists()) setImageURI(Uri.fromFile(f))
+            val f = File(order.imagePath)
+            if (f.exists()) {
+                box.addView(ImageView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(170))
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setImageURI(Uri.fromFile(f))
+                })
             }
-            box.addView(photo)
         }
         box.addView(text("${order.customer} — ${order.item}", 18f, true))
         box.addView(text("الموديل: ${order.model.ifBlank { "غير محدد" }}", 16f))
         box.addView(text("التسليم: ${order.due}   |   $dueLabel", 14f, true))
         box.addView(text("الحالة: ${order.status}", 16f))
-        box.addView(text("المتبقي: ${money(order.price - order.deposit)} ج.م"))
+        box.addView(text("المتبقي: ${money(order.remaining)} ج.م"))
         box.addView(button("فتح الكارت وتعديل البيانات") { showOrder(order) })
-        val lp = LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(12)
-        root.addView(box, lp)
+        root.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
     }
 
     private fun summaryTile(parent: LinearLayout, title: String, count: Int, color: Int, action: () -> Unit) {
@@ -334,7 +561,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(text(SimpleDateFormat("EEEE، d MMMM yyyy", Locale("ar")).format(Date()), 16f))
         val orders = db.all()
         val today = dateFmt.format(Date())
-        val active = orders.filter { it.status != "تم التسليم" && it.status != "ملغي" }
+        val active = orders.filter { !it.isClosed }
         val dueToday = active.filter { it.due == today }
         val fittingsToday = active.filter { it.fitting == today }
         val late = active.filter { daysUntil(it.due) < 0 }
@@ -345,6 +572,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(row1)
         summaryTile(row1, "تسليم النهارده", dueToday.size, 0xFFF5E5E3.toInt()) { showOrders(dueToday) }
         summaryTile(row1, "بروفات النهارده", fittingsToday.size, 0xFFF7EEDC.toInt()) { showOrders(fittingsToday) }
+
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(row2)
         summaryTile(row2, "طلبات متأخرة", late.size, 0xFFF7E2E0.toInt()) { showOrders(late) }
@@ -363,9 +591,11 @@ class MainActivity : AppCompatActivity() {
         val followUp = (late + urgent.filter { it !in late }).distinctBy { it.id }.sortedBy { it.due }
         if (followUp.isEmpty()) root.addView(text("مفيش مواعيد مستعجلة حاليًا ❤️", 16f))
         followUp.forEach { card(it) }
+
         root.addView(text("تسليمات النهارده", 20f, true))
         if (dueToday.isEmpty()) root.addView(text("مفيش تسليمات النهارده", 16f))
         dueToday.forEach { card(it) }
+
         root.addView(text("بروفات النهارده", 20f, true))
         if (fittingsToday.isEmpty()) root.addView(text("مفيش بروفات النهارده", 16f))
         fittingsToday.forEach { card(it) }
@@ -382,7 +612,9 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("استعادة نسخة احتياطية")
                 .setMessage("الاستعادة هتستبدل البيانات الحالية بالبيانات الموجودة في النسخة. هل تريدين المتابعة؟")
                 .setNegativeButton("إلغاء", null)
-                .setPositiveButton("متابعة") { _, _ -> importFile.launch(arrayOf("application/zip", "application/octet-stream")) }
+                .setPositiveButton("متابعة") { _, _ ->
+                    importFile.launch(arrayOf("application/zip", "application/octet-stream"))
+                }
                 .show()
         })
         addGap(8)
@@ -404,15 +636,14 @@ class MainActivity : AppCompatActivity() {
         fun render(q: String) {
             list.removeAllViews()
             orders.filter { it.customer.contains(q, true) || it.phone.contains(q, true) }.forEach { o ->
-                val b = button("${o.customer} — ${o.item} — ${o.due}") { showOrder(o) }
-                list.addView(b)
+                list.addView(button("${o.customer} — ${o.item} — ${o.due}") { showOrder(o) })
             }
         }
         render("")
-        search.addTextChangedListener(object : android.text.TextWatcher {
+        search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render(s.toString()) }
-            override fun afterTextChanged(s: android.text.Editable?) {}
+            override fun afterTextChanged(s: Editable?) {}
         })
     }
 
@@ -452,13 +683,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(text("الموبايل: ${o.phone}"))
         root.addView(text("القطعة: ${o.item}"))
         root.addView(text("الموديل: ${o.model}"))
-        if (o.imagePath.isNotBlank() && java.io.File(o.imagePath).exists()) {
-            val photo = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(-1, dp(240))
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setImageURI(Uri.fromFile(java.io.File(o.imagePath)))
+        if (o.imagePath.isNotBlank()) {
+            val imgFile = File(o.imagePath)
+            if (imgFile.exists()) {
+                root.addView(ImageView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(240))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageURI(Uri.fromFile(imgFile))
+                })
             }
-            root.addView(photo)
         }
         root.addView(text("المقاسات:\n${o.measurements}"))
         root.addView(text("استلام الطلب: ${o.received}"))
@@ -469,11 +702,18 @@ class MainActivity : AppCompatActivity() {
         root.addView(text("ملاحظات: ${o.notes}"))
         root.addView(button("تعديل الكارت") { showForm(o) })
         root.addView(button("حذف الطلب") {
-            AlertDialog.Builder(this).setMessage("متأكدة من حذف الطلب؟")
-                .setNegativeButton("إلغاء", null).setPositiveButton("حذف") { _, _ -> cancelReminders(o.id); db.delete(o.id); showDashboard() }.show()
+            AlertDialog.Builder(this)
+                .setMessage("متأكدة من حذف الطلب؟")
+                .setNegativeButton("إلغاء", null)
+                .setPositiveButton("حذف") { _, _ ->
+                    reminders.cancel(o.id)
+                    db.delete(o.id)
+                    screenHistory.clear()
+                    showDashboard()
+                }
+                .show()
         })
     }
-
 
     private fun attachDatePicker(input: EditText, allowEmpty: Boolean = false) {
         input.isFocusable = false
@@ -481,24 +721,40 @@ class MainActivity : AppCompatActivity() {
         input.setOnClickListener {
             val initial = try { dateFmt.parse(input.text.toString()) } catch (_: Exception) { null }
             val cal = Calendar.getInstance().apply { if (initial != null) time = initial }
-            val picker = DatePickerDialog(this, { _, year, month, day ->
-                input.setText(String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day))
-            }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
+            val picker = DatePickerDialog(
+                this,
+                { _, year, month, day ->
+                    input.setText(String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day))
+                },
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH),
+                cal.get(Calendar.DAY_OF_MONTH)
+            )
             if (allowEmpty) picker.setButton(AlertDialog.BUTTON_NEUTRAL, "مسح") { _, _ -> input.setText("") }
             picker.show()
         }
     }
 
-    private fun showForm(existing: Order?, presetName: String = "", presetPhone: String = "", presetMeasurements: String = "") {
-        editingId = existing?.id
+    private fun showForm(
+        existing: Order?,
+        presetName: String = "",
+        presetPhone: String = "",
+        presetMeasurements: String = ""
+    ) {
         selectedImagePath = existing?.imagePath ?: ""
         base(if (existing == null) "إضافة طلب جديد" else "تعديل الطلب")
+
         root.addView(text("أولاً: بيانات الزبونة", 19f, true))
         val customer = field("اسم الزبونة").apply { setText(existing?.customer ?: presetName) }
-        val phone = field("رقم الموبايل").apply { setText(existing?.phone ?: presetPhone); inputType = 3 }
+        val phone = field("رقم الموبايل").apply {
+            setText(existing?.phone ?: presetPhone)
+            inputType = InputType.TYPE_CLASS_PHONE
+        }
+
         root.addView(text("ثانيًا: تفاصيل القطعة", 19f, true))
         val item = field("نوع القطعة", "فستان / بلوزة / بنطلون / عباية...").apply { setText(existing?.item ?: "") }
         val model = field("وصف الموديل").apply { setText(existing?.model ?: "") }
+
         root.addView(text("ثالثًا: المقاسات والمواعيد", 19f, true))
         val measurements = field("المقاسات", "مثال: الصدر، الوسط، الأرداف، الكتف، الكم، الطول...").apply {
             minLines = 4
@@ -512,6 +768,7 @@ class MainActivity : AppCompatActivity() {
             imagePreview?.setImageDrawable(null)
             imagePreview?.visibility = View.GONE
         })
+
         root.addView(text("المواعيد — اضغطي على التاريخ لاختياره من التقويم", 16f, true))
         val received = field("تاريخ استلام الطلب").apply { setText(existing?.received ?: dateFmt.format(Date())) }
         attachDatePicker(received)
@@ -519,16 +776,29 @@ class MainActivity : AppCompatActivity() {
         attachDatePicker(fitting, true)
         val due = field("موعد التسليم — مطلوب").apply { setText(existing?.due ?: "") }
         attachDatePicker(due)
+
         root.addView(text("رابعًا: الحساب", 19f, true))
-        val price = field("السعر الإجمالي بالجنيه").apply { inputType = 8194; setText(if (existing == null) "" else existing.price.toString()) }
-        val deposit = field("العربون المدفوع").apply { inputType = 8194; setText(if (existing == null) "" else existing.deposit.toString()) }
+        val price = field("السعر الإجمالي بالجنيه").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(if (existing == null) "" else existing.price.toString())
+        }
+        val deposit = field("العربون المدفوع").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(if (existing == null) "" else existing.deposit.toString())
+        }
+
         root.addView(text("حالة الطلب", 14f, true))
-        val statuses = listOf("طلب جديد", "تم أخذ المقاسات", "جاري التفصيل", "جاهز للبروفة", "تعديلات بعد البروفة", "جاهز للتسليم", "تم التسليم", "ملغي")
-        val spinner = Spinner(this)
-        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, statuses)
-        val selected = statuses.indexOf(existing?.status ?: "طلب جديد")
-        spinner.setSelection(if (selected >= 0) selected else 0)
+        val statuses = listOf(
+            "طلب جديد", "تم أخذ المقاسات", "جاري التفصيل", "جاهز للبروفة",
+            "تعديلات بعد البروفة", "جاهز للتسليم", "تم التسليم", "ملغي"
+        )
+        val spinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, statuses)
+            val selected = statuses.indexOf(existing?.status ?: "طلب جديد")
+            setSelection(if (selected >= 0) selected else 0)
+        }
         root.addView(spinner, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(8) })
+
         val notes = field("ملاحظات").apply { minLines = 2; setText(existing?.notes ?: "") }
         root.addView(button("حفظ الطلب") {
             val dueText = due.text.toString().trim()
@@ -542,139 +812,56 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "راجعي السعر والعربون: العربون لا يمكن أن يزيد عن السعر", Toast.LENGTH_LONG).show()
                 return@button
             }
+            val chosenStatus = spinner.selectedItem.toString()
             val v = ContentValues().apply {
-                put("customer", customer.text.toString()); put("phone", phone.text.toString())
-                put("item", item.text.toString()); put("model", model.text.toString())
-                put("measurements", measurements.text.toString()); put("received", received.text.toString())
-                put("fitting", fitting.text.toString()); put("due", dueText)
+                put("customer", customer.text.toString().trim())
+                put("phone", phone.text.toString().trim())
+                put("item", item.text.toString().trim())
+                put("model", model.text.toString().trim())
+                put("measurements", measurements.text.toString().trim())
+                put("received", received.text.toString().trim())
+                put("fitting", fitting.text.toString().trim())
+                put("due", dueText)
                 put("price", total)
                 put("deposit", paid)
-                put("status", spinner.selectedItem.toString()); put("notes", notes.text.toString())
+                put("status", chosenStatus)
+                put("notes", notes.text.toString().trim())
                 put("image_path", selectedImagePath)
             }
-            val id = existing?.id ?: db.add(v)
-            if (existing != null) {
+            val orderId = if (existing != null) {
                 db.update(existing.id, v)
-                cancelReminders(existing.id)
+                reminders.cancel(existing.id)
+                existing.id
+            } else {
+                db.add(v)
             }
-            scheduleReminders(id, customer.text.toString(), item.text.toString(), dueText, spinner.selectedItem.toString())
+            reminders.schedule(orderId, customer.text.toString().trim(), item.text.toString().trim(), dueText, chosenStatus)
             Toast.makeText(this, "تم حفظ الطلب", Toast.LENGTH_SHORT).show()
+            screenHistory.clear()
             showDashboard()
         })
         root.addView(button("إلغاء") { goBackScreen() })
     }
 
-    private fun cancelReminders(id: Long) {
-        val alarm = getSystemService(ALARM_SERVICE) as AlarmManager
-        for (days in listOf(5, 3, 1, 0)) {
-            val requestCode = (id * 10 + days).toInt()
-            val intent = Intent(this, ReminderReceiver::class.java)
-            val pi = PendingIntent.getBroadcast(this, requestCode, intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            alarm.cancel(pi)
-            pi.cancel()
-        }
-    }
-
-    private fun scheduleReminders(id: Long, customer: String, item: String, due: String, status: String) {
-        if (status == "تم التسليم" || status == "ملغي") {
-            cancelReminders(id)
-            return
-        }
-        val cal = Calendar.getInstance()
-        try {
-            val parsed = dateFmt.parse(due) ?: return
-            for (days in listOf(5, 3, 1, 0)) {
-                cal.time = parsed
-                cal.set(Calendar.HOUR_OF_DAY, 9); cal.set(Calendar.MINUTE, 0); cal.set(Calendar.SECOND, 0)
-                cal.add(Calendar.DAY_OF_MONTH, -days)
-                if (cal.timeInMillis <= System.currentTimeMillis()) continue
-                val intent = Intent(this, ReminderReceiver::class.java).apply {
-                    putExtra("title", if (days == 0) "موعد التسليم النهارده" else "تذكير: باقي $days أيام")
-                    putExtra("message", "$customer — $item — موعد التسليم: $due")
-                    putExtra("notificationId", (id * 10 + days).toInt())
-                }
-                val pi = PendingIntent.getBroadcast(this, (id * 10 + days).toInt(), intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                val alarm = getSystemService(ALARM_SERVICE) as AlarmManager
-                if (Build.VERSION.SDK_INT >= 23) alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
-                else alarm.set(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
-            }
-        } catch (_: Exception) {}
-    }
-
     private fun daysUntil(date: String): Int = try {
-        val target = dateFmt.parse(date)!!
-        val a = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
-        val b = Calendar.getInstance().apply { time = target; set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
-        ((b.timeInMillis - a.timeInMillis) / 86400000L).toInt()
-    } catch (_: Exception) { 9999 }
-
-    private fun validDate(s: String): Boolean = try { dateFmt.isLenient = false; dateFmt.parse(s) != null } catch (_: Exception) { false }
-    private fun money(v: Double) = String.format(Locale.US, "%.0f", v)
-
-    private fun copyDb(uri: Uri, export: Boolean) {
-        try {
-            val dbFile = getDatabasePath("atelier.db")
-            val imagesDir = java.io.File(filesDir, "model_images")
-            if (export) {
-                db.close()
-                contentResolver.openOutputStream(uri)?.use { raw ->
-                    java.util.zip.ZipOutputStream(raw).use { zip ->
-                        if (dbFile.exists()) {
-                            zip.putNextEntry(java.util.zip.ZipEntry("atelier.db"))
-                            dbFile.inputStream().use { it.copyTo(zip) }
-                            zip.closeEntry()
-                        }
-                        if (imagesDir.exists()) {
-                            imagesDir.walkTopDown().filter { it.isFile }.forEach { file ->
-                                val relative = file.relativeTo(imagesDir).invariantSeparatorsPath
-                                zip.putNextEntry(java.util.zip.ZipEntry("model_images/$relative"))
-                                file.inputStream().use { it.copyTo(zip) }
-                                zip.closeEntry()
-                            }
-                        }
-                    }
-                }
-                db = AtelierDb(this)
-                Toast.makeText(this, "تم إنشاء نسخة احتياطية تشمل البيانات والصور", Toast.LENGTH_LONG).show()
-            } else {
-                db.close()
-                val restoreDir = java.io.File(cacheDir, "atelier_restore").apply {
-                    deleteRecursively()
-                    mkdirs()
-                }
-                contentResolver.openInputStream(uri)?.use { raw ->
-                    java.util.zip.ZipInputStream(raw).use { zip ->
-                        var entry = zip.nextEntry
-                        while (entry != null) {
-                            val name = entry.name.replace("\\", "/")
-                            val allowed = name == "atelier.db" || name.startsWith("model_images/")
-                            if (allowed && !name.contains("../") && !name.startsWith("/")) {
-                                val out = java.io.File(restoreDir, name)
-                                out.parentFile?.mkdirs()
-                                if (!entry.isDirectory) out.outputStream().use { zip.copyTo(it) }
-                            }
-                            zip.closeEntry()
-                            entry = zip.nextEntry
-                        }
-                    }
-                }
-                val restoredDb = java.io.File(restoreDir, "atelier.db")
-                if (!restoredDb.exists()) throw IllegalArgumentException("ملف النسخة الاحتياطية غير صالح")
-                restoredDb.copyTo(dbFile, overwrite = true)
-                imagesDir.deleteRecursively()
-                val restoredImages = java.io.File(restoreDir, "model_images")
-                if (restoredImages.exists()) restoredImages.copyRecursively(imagesDir, overwrite = true)
-                restoreDir.deleteRecursively()
-                db = AtelierDb(this)
-                Toast.makeText(this, "تمت استعادة البيانات والصور", Toast.LENGTH_LONG).show()
-                showDashboard()
-            }
-        } catch (e: Exception) {
-            try { db = AtelierDb(this) } catch (_: Exception) {}
-            Toast.makeText(this, "تعذر تنفيذ العملية: ${e.message}", Toast.LENGTH_LONG).show()
+        val target = dateFmt.parse(date) ?: return 9999
+        val a = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }
+        val b = Calendar.getInstance().apply {
+            time = target
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        ((b.timeInMillis - a.timeInMillis) / 86_400_000L).toInt()
+    } catch (_: Exception) {
+        9999
     }
 
+    private fun validDate(s: String): Boolean = try {
+        dateFmt.parse(s) != null
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun money(v: Double): String = String.format(Locale.US, "%.0f", v)
 }
