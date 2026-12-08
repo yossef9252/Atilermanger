@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity() {
     private var editingId: Long? = null
     private var selectedImagePath: String = ""
     private var imagePreview: ImageView? = null
+    private val screenHistory = ArrayDeque<View>()
 
     private val modelImagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -112,6 +113,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun base(title: String) {
+        // Keep the previous complete screen so the in-app Back button and Android Back
+        // restore the exact previous interface (including its current scroll position).
+        val content = findViewById<ViewGroup>(android.R.id.content)
+        if (content.childCount > 0) {
+            val previous = content.getChildAt(0)
+            if (previous != null) screenHistory.addLast(previous)
+        }
+
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(18), dp(16), dp(28))
@@ -130,15 +139,55 @@ class MainActivity : AppCompatActivity() {
             background = rounded(white, 20)
             elevation = dp(2).toFloat()
         }
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
         val heading = TextView(this).apply {
             text = title
             textSize = 23f
             setTextColor(dark)
             typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.RIGHT
+            gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
         }
-        header.addView(heading)
+        headerRow.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+        if (screenHistory.isNotEmpty()) {
+            val backButton = Button(this).apply {
+                text = "رجوع  ←"
+                textSize = 16f
+                isAllCaps = false
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(white)
+                background = rounded(mauve, 14)
+                minHeight = dp(48)
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+                setOnClickListener { goBackScreen() }
+            }
+            headerRow.addView(backButton, LinearLayout.LayoutParams(-2, dp(48)).apply {
+                marginStart = dp(8)
+            })
+        }
+        header.addView(headerRow)
         root.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) })
+    }
+
+    private fun goBackScreen() {
+        if (screenHistory.isNotEmpty()) {
+            val previous = screenHistory.removeLast()
+            setContentView(previous)
+        } else {
+            showDashboard()
+        }
+    }
+
+    @Deprecated("Deprecated in Android API; kept for compatibility with Android 12")
+    override fun onBackPressed() {
+        if (screenHistory.isNotEmpty()) {
+            goBackScreen()
+        } else {
+            super.onBackPressed()
+        }
     }
 
     private fun text(value: String, size: Float = 15f, bold: Boolean = false): TextView =
@@ -332,7 +381,6 @@ class MainActivity : AppCompatActivity() {
                 .show()
         })
         addGap(8)
-        root.addView(button("رجوع للرئيسية") { showDashboard() })
     }
 
     private fun showOrders(orders: List<Order>) {
@@ -373,7 +421,6 @@ class MainActivity : AppCompatActivity() {
             val count = all.count { it.customer.equals(name, true) }
             root.addView(button("$name  —  $count طلب") { showCustomerProfile(name) })
         }
-        root.addView(button("رجوع للرئيسية") { showDashboard() })
     }
 
     private fun showCustomerProfile(name: String) {
@@ -392,7 +439,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(text("سجل الطلبات", 17f, true))
         history.forEach { card(it) }
-        root.addView(button("رجوع لدليل الزبائن") { showCustomers() })
     }
 
     private fun showOrder(o: Order) {
@@ -421,7 +467,6 @@ class MainActivity : AppCompatActivity() {
             AlertDialog.Builder(this).setMessage("متأكدة من حذف الطلب؟")
                 .setNegativeButton("إلغاء", null).setPositiveButton("حذف") { _, _ -> cancelReminders(o.id); db.delete(o.id); showDashboard() }.show()
         })
-        root.addView(button("رجوع للرئيسية") { showDashboard() })
     }
 
 
@@ -511,7 +556,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "تم حفظ الطلب", Toast.LENGTH_SHORT).show()
             showDashboard()
         })
-        root.addView(button("إلغاء") { showDashboard() })
+        root.addView(button("إلغاء") { goBackScreen() })
     }
 
     private fun cancelReminders(id: Long) {
